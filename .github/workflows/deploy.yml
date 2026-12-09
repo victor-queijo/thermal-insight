@@ -1,0 +1,122 @@
+name: CI/CD Thermal Insight
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build-and-validate:
+    name: Build Back-end (Java 21) e Front-end (React/Vite)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Validar build do Back-end (Maven)
+        run: mvn -f backend/pom.xml clean package -DskipTests -B
+
+      - name: Configurar Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependências e validar build do Front-end (Vite)
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+  docker-build:
+    name: Build das Imagens Docker
+    runs-on: ubuntu-latest
+    needs: build-and-validate
+
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Validar sintaxe do docker-compose.yml
+        run: docker compose config -q
+
+      - name: Build da imagem Docker do Back-end
+        run: docker build -t thermal-insight-backend:${{ github.sha }} ./backend
+
+      - name: Build da imagem Docker do Front-end
+        run: docker build -t thermal-insight-frontend:${{ github.sha }} ./frontend
+
+  deploy-ec2:
+    name: Deploy via SSH na AWS EC2
+    runs-on: ubuntu-latest
+    needs: docker-build
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+
+    steps:
+      - name: Executar deploy via SSH (quando Secrets da AWS estiverem configurados)
+        env:
+          EC2_HOST: ${{ secrets.EC2_HOST }}
+          EC2_USER: ${{ secrets.EC2_USER }}
+          EC2_SSH_KEY: ${{ secrets.EC2_SSH_KEY }}
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+          DB_USERNAME: ${{ secrets.DB_USERNAME }}
+          DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          DB_SSL: ${{ secrets.DB_SSL }}
+          APP_DIR: ${{ secrets.EC2_APP_DIR }}
+          REPO_URL: https://github.com/${{ github.repository }}.git
+        run: |
+          if [ -z "$EC2_HOST" ] || [ -z "$EC2_USER" ] || [ -z "$EC2_SSH_KEY" ]; then
+            echo "Secrets de deploy AWS EC2 (EC2_HOST, EC2_USER, EC2_SSH_KEY) ainda não configurados. Deploy pulado com sucesso (aguardando Fase 4)."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$EC2_SSH_KEY" > ~/.ssh/ec2_key
+          chmod 600 ~/.ssh/ec2_key
+          ssh-keyscan -H "$EC2_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          TARGET_DIR="${APP_DIR:-~/thermal-insight}"
+
+          ssh -i ~/.ssh/ec2_key -o StrictHostKeyChecking=accept-new "${EC2_USER}@${EC2_HOST}" bash -s <<EOF
+            set -euo pipefail
+            mkdir -p "$TARGET_DIR"
+            if [ ! -d "$TARGET_DIR/.git" ]; then
+              git clone "$REPO_URL" "$TARGET_DIR"
+            fi
+            cd "$TARGET_DIR"
+            git fetch origin main
+            git reset --hard origin/main
+
+            printf '%s\n' \
+              "SPRING_PROFILES_ACTIVE=mysql" \
+              "PORT=8000" \
+              "FRONTEND_PORT=80" \
+              "BACKEND_URL=http://backend:8000" \
+              "DB_HOST=${DB_HOST}" \
+              "DB_PORT=${DB_PORT:-3306}" \
+              "DB_NAME=${DB_NAME:-thermalinsight}" \
+              "DB_USERNAME=${DB_USERNAME}" \
+              "DB_PASSWORD=${DB_PASSWORD}" \
+              "DB_SSL=${DB_SSL:-true}" \
+              "DB_ALLOW_PUBLIC_KEY_RETRIEVAL=false" \
+              "DB_TIMEZONE=America/Sao_Paulo" \
+              "JPA_DDL_AUTO=update" > .env
+            chmod 600 .env
+
+            docker compose up -d --build --no-deps backend frontend
+            docker image prune -f
+          EOF

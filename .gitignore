@@ -1,0 +1,29 @@
+# Variaveis de ambiente e segredos
+.env
+.env.*
+!.env.example
+
+# Artefatos de build Java / Maven
+**/target/
+*.jar
+*.war
+*.ear
+
+# Dependencias e builds Node / Vite
+**/node_modules/
+**/dist/
+**/dist-test/
+**/.vite/
+
+# Banco local H2 e logs
+data/
+*.mv.db
+*.trace.db
+*.log
+
+# IDEs e SO
+.idea/
+*.iml
+.vscode/
+.DS_Store
+Thumbs.db

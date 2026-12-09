@@ -1,0 +1,61 @@
+services:
+  mysql:
+    image: mysql:8.0
+    container_name: thermal-insight-mysql
+    restart: unless-stopped
+    environment:
+      MYSQL_DATABASE: ${DB_NAME:-thermalinsight}
+      MYSQL_USER: ${DB_USERNAME:-thermalinsight}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-thermalinsight123}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root123}
+      TZ: ${DB_TIMEZONE:-America/Sao_Paulo}
+    ports:
+      - "${DB_PORT:-3306}:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u root -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: thermal-insight-backend
+    restart: unless-stopped
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-mysql}
+      PORT: ${PORT:-8000}
+      DB_HOST: ${DB_HOST:-mysql}
+      DB_PORT: 3306
+      DB_NAME: ${DB_NAME:-thermalinsight}
+      DB_USERNAME: ${DB_USERNAME:-thermalinsight}
+      DB_PASSWORD: ${DB_PASSWORD:-thermalinsight123}
+      DB_SSL: ${DB_SSL:-false}
+      DB_ALLOW_PUBLIC_KEY_RETRIEVAL: ${DB_ALLOW_PUBLIC_KEY_RETRIEVAL:-true}
+      DB_TIMEZONE: ${DB_TIMEZONE:-America/Sao_Paulo}
+      JPA_DDL_AUTO: ${JPA_DDL_AUTO:-update}
+    ports:
+      - "${PORT:-8000}:${PORT:-8000}"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: thermal-insight-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      BACKEND_URL: ${BACKEND_URL:-http://backend:8000}
+    ports:
+      - "${FRONTEND_PORT:-3000}:80"
+
+volumes:
+  mysql_data:
