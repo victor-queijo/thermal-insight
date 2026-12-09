@@ -29,7 +29,10 @@ class ReportService {
     }
 
     private static String fmt(Object iso) {
-        return LocalDateTime.parse(String.valueOf(iso).substring(0, 19)).format(FMT);
+        if (iso == null) return "";
+        String s = String.valueOf(iso).replace(' ', 'T');
+        if (s.length() > 19) s = s.substring(0, 19);
+        return LocalDateTime.parse(s).format(FMT);
     }
 
     private static String num(Object o, int dec) {
